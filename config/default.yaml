@@ -1,0 +1,87 @@
+# Single source of truth for Phase 1. Nothing below is hard-coded in the code.
+# Every result should be reproducible from this file plus the cached data.
+
+data:
+  # US-listed stocks only (planning doc). Mix of sectors and volatility, including
+  # names that fell hard. NOTE: yfinance only serves tickers that still trade, so
+  # truly delisted names (e.g. BBBY) cannot be downloaded -> some survivorship bias
+  # remains. See README "Limitations".
+  tickers:
+    - AAPL   # tech
+    - MSFT   # tech
+    - NVDA   # tech, high volatility
+    - TSLA   # consumer discretionary, high volatility
+    - JPM    # financials
+    - BAC    # financials
+    - XOM    # energy
+    - JNJ    # health care
+    - PFE    # health care, fell
+    - KO     # staples
+    - HD     # consumer discretionary
+    - CAT    # industrials
+    - BA     # industrials, fell
+    - INTC   # tech, fell
+    - VZ     # communication services, flat/fell
+    - NEE    # utilities
+  benchmark: SPY
+  # Fixed end date (not "today") so a rerun reproduces the same dataset.
+  start: "2012-01-01"
+  end: "2025-12-31"
+  cache_dir: data/cache
+  cache_format: parquet        # parquet | csv
+  # yfinance is called with auto_adjust=False so we keep both Close and Adj Close.
+  # Indicators are computed on `price_basis`:
+  #   adjusted   - OHLC scaled by Adj Close / Close (splits + dividends); use for backtests
+  #   split_only - Yahoo's raw Close (splits only); this is TradingView's default, so use
+  #                it when you compare indicator values against TradingView
+  price_basis: adjusted
+
+checks:
+  # Reference calendar = the benchmark's trading days. A ticker "misses" a day if the
+  # benchmark traded that day but the ticker has no bar (after the ticker's first bar).
+  max_gap_calendar_days: 5     # longer holes between consecutive bars are flagged
+  extreme_gap_pct: 0.15        # |open / previous close - 1| above this is flagged
+  extreme_return_pct: 0.25     # |close / previous close - 1| above this is flagged
+  min_history_bars: 252        # fewer bars than this is flagged
+  fail_on: error               # error | warning | never  (what makes run_checks raise)
+
+weekly:
+  rule: "W-FRI"                # pandas resample rule; weeks end on Friday
+
+indicators:
+  # Swing (daily bars). Planning doc: EMA 20, SMA 50; MACD 12/26/9; KDJ 9/3/3;
+  # Bollinger 20/2; volume vs 20-day average.
+  daily:
+    ma:
+      - {kind: ema, length: 20}
+      - {kind: sma, length: 50}
+      - {kind: sma, length: 200}   # extra: needed for the 50/200 crossover baseline
+    macd: {fast: 12, slow: 26, signal: 9}
+    kdj: {length: 9, k_smooth: 3, d_smooth: 3, seed: 50}
+    bollinger: {length: 20, std: 2.0}
+    # VWAP modes (daily bars only, so a true intraday VWAP is not possible):
+    #   daily        - typical price (H+L+C)/3 of each bar; a proxy, not a real VWAP
+    #   period       - cumulative VWAP that resets every `period` (pandas freq: W, M, Q, Y)
+    #   anchored     - cumulative VWAP from the fixed `anchor` date
+    #   swing_low    - VWAP anchored to the lowest low of the last `lookback` bars
+    #   swing_high   - VWAP anchored to the highest high of the last `lookback` bars
+    # The two swing modes only use data up to each bar, so they have no look-ahead.
+    vwap: {mode: swing_low, lookback: 60}
+    volume: {length: 20}
+  # Long-term variant (weekly bars): SMA 50 / SMA 200; KDJ 14/3/3; volume vs 20-week avg.
+  weekly:
+    ma:
+      - {kind: sma, length: 50}
+      - {kind: sma, length: 200}
+    macd: {fast: 12, slow: 26, signal: 9}
+    kdj: {length: 14, k_smooth: 3, d_smooth: 3, seed: 50}
+    bollinger: {length: 20, std: 2.0}
+    vwap: {mode: swing_low, lookback: 52}
+    volume: {length: 20}
+
+validation:
+  ticker: AAPL
+  timeframe: daily             # daily | weekly
+  price_basis: split_only      # match TradingView's default (no dividend adjustment)
+  export_rows: 30              # rows written to the TradingView comparison sheet
+  tolerance: {abs: 1.0e-8, rel: 1.0e-8}
